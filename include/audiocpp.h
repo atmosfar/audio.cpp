@@ -13,7 +13,8 @@
  *     until the handle that produced them is freed or mutated. Copy anything
  *     you intend to keep.
  *   - Handles are not thread-safe individually. Separate handles may be used
- *     concurrently from separate threads.
+ *     concurrently from separate threads, except that audiocpp_cancel_session
+ *     may be called while its session's run is active.
  *   - Freeing NULL is a no-op, so cleanup paths need no null checks.
  *
  * Lifetime note: handles keep their parents alive internally (a session holds
@@ -51,7 +52,7 @@ extern "C" {
 /* ------------------------------------------------------------------ */
 
 #define AUDIOCPP_ABI_VERSION_MAJOR 0
-#define AUDIOCPP_ABI_VERSION_MINOR 7
+#define AUDIOCPP_ABI_VERSION_MINOR 8
 #define AUDIOCPP_ABI_VERSION_PATCH 0
 
 /* Packed as (major << 16) | (minor << 8) | patch. A caller built against a
@@ -76,7 +77,8 @@ typedef enum audiocpp_status {
     AUDIOCPP_ERR_RUNTIME = 4,
     AUDIOCPP_ERR_OUT_OF_MEMORY = 5,
     AUDIOCPP_ERR_OUT_OF_RANGE = 6,
-    AUDIOCPP_ERR_NOT_AVAILABLE = 7
+    AUDIOCPP_ERR_NOT_AVAILABLE = 7,
+    AUDIOCPP_ERR_CANCELLED = 8
 } audiocpp_status;
 
 /* Detail for the most recent failure on this thread. Read it immediately after
@@ -357,6 +359,17 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run_batch_callback(
     size_t count,
     audiocpp_batch_result_callback callback,
     void * user_data);
+
+/* ------------------------------------------------------------------ */
+/* Cancellation                                                        */
+/* ------------------------------------------------------------------ */
+
+/* Added in ABI 0.8. Ask one session's active offline run to stop.
+ * Returns AUDIOCPP_ERR_INVALID_ARGUMENT for NULL; otherwise AUDIOCPP_OK.
+ * Cancellation is per session and is a no-op before or after a run.
+ * Streaming and native batch runs are not covered.
+ * After a stop, discard the session and retain the model. */
+AUDIOCPP_API audiocpp_status audiocpp_cancel_session(audiocpp_session * session);
 
 /* ------------------------------------------------------------------ */
 /* Request                                                             */
