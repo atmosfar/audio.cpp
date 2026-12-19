@@ -367,6 +367,7 @@ AUDIOCPP_API audiocpp_status audiocpp_session_run_batch_callback(
 /* Added in ABI 0.8. Ask one session's active offline run to stop.
  * Returns AUDIOCPP_ERR_INVALID_ARGUMENT for NULL; otherwise AUDIOCPP_OK.
  * Cancellation is per session and is a no-op before or after a run.
+ * A stopped run returns AUDIOCPP_ERR_CANCELLED and no result.
  * Streaming and native batch runs are not covered.
  * After a stop, discard the session and retain the model. */
 AUDIOCPP_API audiocpp_status audiocpp_cancel_session(audiocpp_session * session);
