@@ -1,19 +1,23 @@
+/* Cancellation ABI and behavior test through the public C API only. */
+
+#include "audiocpp.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#else
 /* Grant access to nanosleep, clock_gettime and CLOCK_MONOTONIC for testing on
  * Linux (glibc C99) */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
-
-/* Cancellation ABI and behavior test through the public C API only. */
-
-#include "audiocpp.h"
-
 #include <pthread.h>
+#include <time.h>
+#endif
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 static int g_failures = 0;
 
@@ -145,17 +149,80 @@ typedef struct {
 } cancel_args;
 
 static void nap_ms(long ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
     struct timespec ts;
     ts.tv_sec = ms / 1000;
     ts.tv_nsec = (ms % 1000) * 1000000L;
     nanosleep(&ts, NULL);
+#endif
 }
 
 static double now_ms(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER freq;
+    static int freq_ready = 0;
+    LARGE_INTEGER counter;
+    if (!freq_ready) {
+        QueryPerformanceFrequency(&freq);
+        freq_ready = 1;
+    }
+    QueryPerformanceCounter(&counter);
+    return (double)counter.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+#endif
 }
+
+/* Minimal cross-platform thread helpers so the test compiles and runs on both
+ * POSIX systems and Windows without repeating platform calls at each site. */
+#ifdef _WIN32
+struct thread_entry {
+    void *(*fn)(void *);
+    void *arg;
+};
+
+static DWORD WINAPI thread_trampoline(LPVOID param) {
+    struct thread_entry *entry = (struct thread_entry *)param;
+    entry->fn(entry->arg);
+    free(entry);
+    return 0;
+}
+
+typedef HANDLE test_thread;
+
+static int test_thread_create(test_thread *out, void *(*fn)(void *), void *arg) {
+    struct thread_entry *entry = (struct thread_entry *)malloc(sizeof(*entry));
+    if (entry == NULL) return -1;
+    entry->fn = fn;
+    entry->arg = arg;
+    *out = CreateThread(NULL, 0, thread_trampoline, entry, 0, NULL);
+    if (*out == NULL) {
+        free(entry);
+        return -1;
+    }
+    return 0;
+}
+
+static int test_thread_join(test_thread thread) {
+    DWORD wait = WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    return wait == WAIT_OBJECT_0 ? 0 : -1;
+}
+#else
+typedef pthread_t test_thread;
+
+static int test_thread_create(test_thread *out, void *(*fn)(void *), void *arg) {
+    return pthread_create(out, NULL, fn, arg);
+}
+
+static int test_thread_join(test_thread thread) {
+    return pthread_join(thread, NULL);
+}
+#endif
 
 static void * cancel_thread(void * arg) {
     cancel_args * pa = (cancel_args *)arg;
@@ -222,7 +289,7 @@ int main(int argc, char ** argv) {
     double elapsed = 0.0;
     audiocpp_status status;
     int cancel_started = 0;
-    pthread_t canceller;
+    test_thread canceller;
 
     memset(&long_clip, 0, sizeof(long_clip));
     if (!load_wav(audio, &clip)) return 1;
@@ -263,13 +330,13 @@ int main(int argc, char ** argv) {
     if (!tile_clip(&clip, tiles, &long_clip)) return 1;
     pa.delay_ms = cancel_delay_ms;
     pa.session = session;
-    if (pthread_create(&canceller, NULL, cancel_thread, &pa) == 0) {
+    if (test_thread_create(&canceller, cancel_thread, &pa) == 0) {
         cancel_started = 1;
     } else {
         CHECK(0, "cancel thread creation failed");
     }
     status = run_vad(session, &long_clip, &elapsed);
-    if (cancel_started && pthread_join(canceller, NULL) != 0) {
+    if (cancel_started && test_thread_join(canceller) != 0) {
         CHECK(0, "cancel thread join failed");
         cancel_started = 0;
     }
@@ -308,8 +375,8 @@ int main(int argc, char ** argv) {
         audiocpp_session * other = NULL;
         run_args other_run = {0};
         cancel_args other_cancel = {0};
-        pthread_t runner;
-        pthread_t cancel_thread_id;
+        test_thread runner;
+        test_thread cancel_thread_id;
         CHECK_OK(audiocpp_session_create(loaded_model, "vad", "offline", &backend, NULL, &other));
         if (other == NULL || !tile_clip(&clip, 32, &narrow)) return 1;
         other_run.session = other;
@@ -317,13 +384,13 @@ int main(int argc, char ** argv) {
         other_run.status = AUDIOCPP_ERR_RUNTIME;
         other_cancel.delay_ms = cancel_delay_ms;
         other_cancel.session = session;
-        if (pthread_create(&runner, NULL, run_thread, &other_run) != 0 ||
-            pthread_create(&cancel_thread_id, NULL, cancel_thread, &other_cancel) != 0) {
+        if (test_thread_create(&runner, run_thread, &other_run) != 0 ||
+            test_thread_create(&cancel_thread_id, cancel_thread, &other_cancel) != 0) {
             CHECK(0, "concurrency thread creation failed");
         } else {
             status = run_vad(session, &long_clip, &elapsed);
-            pthread_join(runner, NULL);
-            pthread_join(cancel_thread_id, NULL);
+            test_thread_join(runner);
+            test_thread_join(cancel_thread_id);
             if (status == AUDIOCPP_ERR_CANCELLED) {
                 printf("targeted run reported cancelled\n");
             } else if (status == AUDIOCPP_OK) {
@@ -340,7 +407,7 @@ int main(int argc, char ** argv) {
     {
         audio_clip narrow;
         run_args targeted = {0};
-        pthread_t runner;
+        test_thread runner;
         char bad_path[1024];
         audiocpp_model_config bad_config;
         audiocpp_model * bad_model = NULL;
@@ -349,7 +416,7 @@ int main(int argc, char ** argv) {
         targeted.session = session;
         targeted.clip = &narrow;
         targeted.status = AUDIOCPP_ERR_RUNTIME;
-        if (pthread_create(&runner, NULL, run_thread, &targeted) != 0) {
+        if (test_thread_create(&runner, run_thread, &targeted) != 0) {
             CHECK(0, "attribution thread creation failed");
         } else {
             nap_ms(cancel_delay_ms);
@@ -360,7 +427,7 @@ int main(int argc, char ** argv) {
             CHECK(load_status == AUDIOCPP_ERR_LOAD_FAILED,
                   "unrelated load failure was consumed as cancellation");
             CHECK(bad_model == NULL, "failed load returned a model");
-            pthread_join(runner, NULL);
+            test_thread_join(runner);
             if (targeted.status == AUDIOCPP_ERR_CANCELLED) {
                 printf("targeted run remained cancelled\n");
             } else if (targeted.status == AUDIOCPP_OK) {
