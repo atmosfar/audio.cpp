@@ -36,6 +36,9 @@ endif()
 # cancellation state
 add_engine_test(cancel_state_test tests/unittests/test_cancel_state.cpp)
 
+# speaker timeline artifacts
+add_engine_test(speaker_timeline_artifact_test tests/unittests/test_speaker_timeline_artifact.cpp)
+
 # graph executor
 add_engine_test(graph_executor_test tests/unittests/test_graph_executor.cpp)
 

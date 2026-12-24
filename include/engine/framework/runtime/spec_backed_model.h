@@ -68,6 +68,19 @@ inline void validate_spec_backed_session_options(
 // misplaced key), so it is an InvalidRequestError: servers answer 400 and the
 // C API AUDIOCPP_ERR_INVALID_ARGUMENT. Unknown session options stay
 // runtime_error: they come from the server's own configuration.
+
+inline std::unordered_map<std::string, std::string> erase_undeclared_request_options(
+    std::unordered_map<std::string, std::string> options,
+    const engine::model_spec::ModelContract & contract,
+    std::initializer_list<const char *> keys) {
+    for (const char * key : keys) {
+        if (contract.request_option_keys.find(key) == contract.request_option_keys.end()) {
+            options.erase(key);
+        }
+    }
+    return options;
+}
+
 inline void validate_spec_backed_request_options(
     const std::unordered_map<std::string, std::string> & options,
     const engine::model_spec::ModelContract & contract,

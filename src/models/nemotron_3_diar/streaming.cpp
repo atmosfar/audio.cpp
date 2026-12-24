@@ -1,7 +1,6 @@
 #include "engine/models/nemotron_3_diar/streaming.h"
 
 #include "engine/framework/audio/conversion.h"
-#include "engine/framework/io/safetensors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
@@ -42,27 +41,6 @@ int64_t option_or(
     int64_t fallback) {
     const auto value = runtime::parse_i64_option(options, {name});
     return value.value_or(fallback);
-}
-
-// Shared body of the two timeline serializers: one F32 tensor named here, [frames, columns],
-// plus the caller's __metadata__. The wrappers differ only in tensor name and mismatch wording.
-std::vector<std::byte> encode_f32_timeline_safetensors(
-    const std::vector<float> & values,
-    const std::string & tensor_name,
-    int64_t frames,
-    int64_t columns,
-    const std::string & mismatch_message,
-    const std::vector<std::pair<std::string, std::string>> & metadata) {
-    if (frames < 0 || columns <= 0 || values.size() != static_cast<size_t>(frames * columns)) {
-        throw std::invalid_argument(mismatch_message);
-    }
-    engine::io::SafeTensorWriteEntry entry{tensor_name, "F32", {frames, columns}, {}};
-    const auto * data = reinterpret_cast<const unsigned char *>(values.data());
-    entry.data.assign(data, data + values.size() * sizeof(float));
-    const auto bytes = engine::io::encode_safetensors({entry}, metadata);
-    std::vector<std::byte> out(bytes.size());
-    std::memcpy(out.data(), bytes.data(), bytes.size());
-    return out;
 }
 
 }  // namespace
@@ -125,26 +103,6 @@ StreamingConfig streaming_profile(
         throw std::runtime_error("invalid Nemotron 3 diarization streaming geometry");
     }
     return result;
-}
-
-std::vector<std::byte> encode_speaker_probabilities_safetensors(
-    const std::vector<float> & probabilities,
-    int64_t frames,
-    int64_t speakers,
-    const std::vector<std::pair<std::string, std::string>> & metadata) {
-    return encode_f32_timeline_safetensors(
-        probabilities, "speaker_probabilities", frames, speakers,
-        "speaker probability timeline shape mismatch", metadata);
-}
-
-std::vector<std::byte> encode_speaker_embeddings_safetensors(
-    const std::vector<float> & embeddings,
-    int64_t frames,
-    int64_t embedding_dim,
-    const std::vector<std::pair<std::string, std::string>> & metadata) {
-    return encode_f32_timeline_safetensors(
-        embeddings, "speaker_embeddings", frames, embedding_dim,
-        "speaker embedding timeline shape mismatch", metadata);
 }
 
 StreamScheduler::StreamScheduler(

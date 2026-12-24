@@ -583,6 +583,7 @@ add_library(engine_core OBJECT
     src/framework/chat/reply.cpp
     src/framework/chat/session.cpp
     src/framework/runtime/artifacts.cpp
+    src/framework/runtime/speaker_timeline_artifact.cpp
     src/framework/runtime/cache.cpp
     src/framework/runtime/graph_executor.cpp
     src/framework/runtime/lora_runtime.cpp

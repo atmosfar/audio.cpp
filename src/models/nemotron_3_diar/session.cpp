@@ -6,6 +6,7 @@
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
+#include "engine/framework/runtime/speaker_timeline_artifact.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -34,29 +35,13 @@ std::string speaker_id(int64_t speaker) {
     return "speaker_" + std::to_string(speaker);
 }
 
-bool wants_frame_probabilities(const std::unordered_map<std::string, std::string> & options) {
-    const auto value = runtime::find_option(options, {"return_frame_probabilities"});
-    return value.has_value() && runtime::parse_bool_option(*value, "return_frame_probabilities");
-}
-
-bool wants_speaker_embeddings(const std::unordered_map<std::string, std::string> & options) {
-    const auto value = runtime::find_option(options, {"return_speaker_embeddings"});
-    return value.has_value() && runtime::parse_bool_option(*value, "return_speaker_embeddings");
-}
-
 void validate_request_options(
     const std::unordered_map<std::string, std::string> & options,
     const model_spec::ModelContract & contract) {
-    auto validation_options = options;
-    // Published GGUFs embed a v1 contract from before frame-probability export.
-    // The runtime consumes this option locally; keep validating every other key.
-    if (contract.request_option_keys.find("return_frame_probabilities") == contract.request_option_keys.end()) {
-        validation_options.erase("return_frame_probabilities");
-    }
-    // Same reason, one export later.
-    if (contract.request_option_keys.find("return_speaker_embeddings") == contract.request_option_keys.end()) {
-        validation_options.erase("return_speaker_embeddings");
-    }
+    // Published GGUFs embed a v1 contract from before these exports. The runtime
+    // consumes the options locally; keep validating every other key.
+    const auto validation_options = runtime::erase_undeclared_request_options(
+        options, contract, {"return_frame_probabilities", "return_speaker_embeddings"});
     runtime::validate_spec_backed_request_options(
         validation_options, contract, "Nemotron 3 diarization");
 }
@@ -75,37 +60,25 @@ void validate_session_options(
         validation_options, contract, kFamily, "Nemotron 3 diarization");
 }
 
-// Native 10 ms speaker activity [frames, speakers] as a safetensors file. The
-// metadata records the streaming geometry so nemotron_asr can pick the matching
-// lookahead for speaker-masked transcription.
+std::vector<std::pair<std::string, std::string>> streaming_geometry_metadata(
+    const std::string & latency_profile, const StreamingConfig & geometry) {
+    return {{"latency_profile", latency_profile},
+            {"spkcache_len", std::to_string(geometry.spkcache_len)},
+            {"fifo_len", std::to_string(geometry.fifo_len)},
+            {"chunk_len", std::to_string(geometry.chunk_len)},
+            {"chunk_right_context", std::to_string(geometry.chunk_right_context)},
+            {"spkcache_update_period", std::to_string(geometry.spkcache_update_period)}};
+}
+
 runtime::VoiceArtifact frame_probability_artifact(
     const std::vector<float> & probabilities,
     int64_t frames,
     int64_t speakers,
     const std::string & latency_profile,
     const StreamingConfig & geometry) {
-    auto payload = encode_speaker_probabilities_safetensors(
-        probabilities, frames, speakers,
-        {{"format_version", "1"},
-         {"source_family", kFamily},
-         {"frames", std::to_string(frames)},
-         {"speakers", std::to_string(speakers)},
-         {"frame_hop_samples", std::to_string(kOutputHopSamples)},
-         {"sample_rate", std::to_string(kSampleRate)},
-         {"latency_profile", latency_profile},
-         {"spkcache_len", std::to_string(geometry.spkcache_len)},
-         {"fifo_len", std::to_string(geometry.fifo_len)},
-         {"chunk_len", std::to_string(geometry.chunk_len)},
-         {"chunk_right_context", std::to_string(geometry.chunk_right_context)},
-         {"spkcache_update_period", std::to_string(geometry.spkcache_update_period)}});
-    return runtime::make_voice_artifact(
-        runtime::ArtifactKind::DiarizationState, "speaker_probabilities", std::move(payload),
-        {{"extension", "safetensors"},
-         {"mime", "application/octet-stream"},
-         {"frames", std::to_string(frames)},
-         {"speakers", std::to_string(speakers)},
-         {"frame_hop_samples", std::to_string(kOutputHopSamples)},
-         {"sample_rate", std::to_string(kSampleRate)}});
+    return runtime::speaker_probability_artifact(
+        probabilities, frames, speakers, kFamily, kOutputHopSamples, kSampleRate,
+        streaming_geometry_metadata(latency_profile, geometry));
 }
 
 runtime::VoiceArtifact speaker_embedding_artifact(
@@ -115,28 +88,9 @@ runtime::VoiceArtifact speaker_embedding_artifact(
     int64_t encoder_hop_samples,
     const std::string & latency_profile,
     const StreamingConfig & geometry) {
-    auto payload = encode_speaker_embeddings_safetensors(
-        embeddings, frames, embedding_dim,
-        {{"format_version", "1"},
-         {"source_family", kFamily},
-         {"frames", std::to_string(frames)},
-         {"embedding_dim", std::to_string(embedding_dim)},
-         {"frame_hop_samples", std::to_string(encoder_hop_samples)},
-         {"sample_rate", std::to_string(kSampleRate)},
-         {"latency_profile", latency_profile},
-         {"spkcache_len", std::to_string(geometry.spkcache_len)},
-         {"fifo_len", std::to_string(geometry.fifo_len)},
-         {"chunk_len", std::to_string(geometry.chunk_len)},
-         {"chunk_right_context", std::to_string(geometry.chunk_right_context)},
-         {"spkcache_update_period", std::to_string(geometry.spkcache_update_period)}});
-    return runtime::make_voice_artifact(
-        runtime::ArtifactKind::SpeakerEmbedding, "speaker_embeddings", std::move(payload),
-        {{"extension", "safetensors"},
-         {"mime", "application/octet-stream"},
-         {"frames", std::to_string(frames)},
-         {"embedding_dim", std::to_string(embedding_dim)},
-         {"frame_hop_samples", std::to_string(encoder_hop_samples)},
-         {"sample_rate", std::to_string(kSampleRate)}});
+    return runtime::speaker_embedding_artifact(
+        embeddings, frames, embedding_dim, kFamily, encoder_hop_samples, kSampleRate,
+        streaming_geometry_metadata(latency_profile, geometry));
 }
 
 }  // namespace
@@ -532,11 +486,11 @@ void Session::run_batch(
         probabilities[row].resize(static_cast<size_t>(frames * speakers));
         runtime::TaskResult result;
         result.speaker_turns = decode_turns(probabilities[row], frames, decoding[row], true);
-        if (wants_frame_probabilities(requests[row].options)) {
+        if (runtime::wants_frame_probabilities(requests[row].options)) {
             result.output_artifacts.push_back(frame_probability_artifact(
                 probabilities[row], frames, speakers, latency_profile_, streaming_config_));
         }
-        if (wants_speaker_embeddings(requests[row].options)) {
+        if (runtime::wants_speaker_embeddings(requests[row].options)) {
             // AOSC already consumed these. Exporting them costs a copy and a serialize.
             const int64_t encoder_hop_samples = kOutputHopSamples * upsample;
             // Clamped as the probabilities are: mel padding can end on a frame with no audio.
@@ -703,7 +657,7 @@ runtime::TaskResult Session::finalize() {
     runtime::TaskResult result;
     result.speaker_turns = decode_turns(
         stream_probabilities_, frames, decode_config(stream_request_.options), true);
-    if (wants_frame_probabilities(stream_request_.options)) {
+    if (runtime::wants_frame_probabilities(stream_request_.options)) {
         result.output_artifacts.push_back(frame_probability_artifact(
             stream_probabilities_, frames, speakers, latency_profile_, streaming_config_));
     }

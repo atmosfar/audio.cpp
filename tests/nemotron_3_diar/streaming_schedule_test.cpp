@@ -1,6 +1,7 @@
 #include "engine/models/nemotron_3_diar/streaming.h"
 
 #include "engine/framework/io/safetensors.h"
+#include "engine/framework/runtime/speaker_timeline_artifact.h"
 
 #include <cmath>
 #include <cstring>
@@ -14,6 +15,7 @@
 namespace {
 
 using namespace engine::models::nemotron_3_diar;
+using engine::runtime::encode_speaker_probabilities_safetensors;
 
 void require(bool condition, const std::string & message) {
     if (!condition) throw std::runtime_error(message);

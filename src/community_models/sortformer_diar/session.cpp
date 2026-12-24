@@ -5,6 +5,7 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/runtime/options.h"
 #include "engine/framework/runtime/spec_backed_model.h"
+#include "engine/framework/runtime/speaker_timeline_artifact.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -51,6 +52,14 @@ std::string speaker_id(int64_t speaker) {
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "SPEAKER_%02lld", static_cast<long long>(speaker));
     return buffer;
+}
+
+runtime::VoiceArtifact speaker_embedding_artifact(
+    const std::vector<float> & embeddings,
+    int64_t frames,
+    int64_t embedding_dim) {
+    return runtime::speaker_embedding_artifact(
+        embeddings, frames, embedding_dim, kFamily, kFrameHopSamples, kSampleRate);
 }
 
 }  // namespace
@@ -290,10 +299,17 @@ runtime::TaskResult SortformerV2Session::run(const runtime::TaskRequest & reques
         engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start));
         return {};
     }
-    const auto probabilities = run_graph(features, 0, valid_frames, nullptr, nullptr);
+    const bool want_embeddings = runtime::wants_speaker_embeddings(request.options);
+    std::vector<float> chunk_embeddings;
+    const auto probabilities = run_graph(features, 0, valid_frames, nullptr,
+        want_embeddings ? &chunk_embeddings : nullptr);
     runtime::TaskResult result;
     result.speaker_turns = decode_turns(
         probabilities, valid_frames, decode_config(request.options), true);
+    if (want_embeddings && !chunk_embeddings.empty()) {
+        result.output_artifacts.push_back(speaker_embedding_artifact(
+            chunk_embeddings, valid_frames, assets_->model_config.fc_encoder.hidden_size));
+    }
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start));
     return result;
 }

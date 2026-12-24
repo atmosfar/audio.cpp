@@ -1340,7 +1340,6 @@ endif()
 # nemotron_3_diar
 if (nemotron_3_diar IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(nemotron_3_diar_streaming_test tests/nemotron_3_diar/streaming_schedule_test.cpp)
-    add_engine_test(nemotron_3_diar_embedding_artifact_test tests/nemotron_3_diar/embedding_artifact_test.cpp)
     add_engine_test(nemotron_3_diar_offline_feature_block_test
         tests/nemotron_3_diar/offline_feature_block_test.cpp)
 endif()
